@@ -220,7 +220,10 @@ class IyzicoGateway extends AbstractGateway implements SupportsHostedPayment, Su
 
             $response->private_response['response_2'] = $result;
 
-            if (strtolower($result['status'] ?? '') === 'success') {
+            if (strtolower($result['status'] ?? '') === 'success' && ! $this->belongsToOrder($result, $response->order_number)) {
+                $response->status = SaleResponseStatus::Error;
+                $response->message = 'Ödeme bu siparişe ait değil';
+            } elseif (strtolower($result['status'] ?? '') === 'success') {
                 $response->status = SaleResponseStatus::Success;
                 $response->message = 'Ödeme başarılı';
             } else {
@@ -498,13 +501,12 @@ class IyzicoGateway extends AbstractGateway implements SupportsHostedPayment, Su
         $status = $result['status'] ?? '';
         $paymentStatus = $result['paymentStatus'] ?? '';
 
-        if ($status === 'success' && $paymentStatus === 'SUCCESS') {
+        if ($status === 'success' && $paymentStatus === 'SUCCESS' && ! $this->belongsToOrder($result, $callback->order_number)) {
+            $response->message = 'Ödeme bu siparişe ait değil';
+        } elseif ($status === 'success' && $paymentStatus === 'SUCCESS') {
             $response->status = SaleResponseStatus::Success;
             $response->message = 'Ödeme başarılı';
             $response->transaction_id = (string) ($result['paymentId'] ?? '');
-            if (! empty($result['conversationId'])) {
-                $response->order_number = (string) $result['conversationId'];
-            }
         } else {
             $response->message = $result['errorMessage'] ?? 'Ödeme tamamlanamadı';
         }
@@ -513,6 +515,17 @@ class IyzicoGateway extends AbstractGateway implements SupportsHostedPayment, Su
     }
 
     // --- Private helpers ---
+
+    /**
+     * conversationId istekte ne gönderilirse aynen geri döner, sipariş kanıtı değildir.
+     * basketId ise ödeme başlatılırken sipariş numarasıyla kaydedilir.
+     *
+     * @param  array<string, mixed>  $result
+     */
+    private function belongsToOrder(array $result, string $orderNumber): bool
+    {
+        return $orderNumber !== '' && (string) ($result['basketId'] ?? '') === $orderNumber;
+    }
 
     private function getOptions(MerchantAuth $auth): IyzicoOptions
     {

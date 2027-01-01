@@ -138,9 +138,6 @@ class MokaGateway extends AbstractGateway implements SupportsRefund
         $response->private_response = ['response_1' => $request->responseArray];
 
         $response->order_number = (string) ($request->responseArray['OtherTrxCode'] ?? '');
-        $response->transaction_id = (string) ($request->responseArray['trxCode'] ?? '');
-
-        $resultCode = $request->responseArray['resultCode'] ?? '';
         $resultMessage = $request->responseArray['resultMessage'] ?? '';
 
         if (! empty($resultMessage)) {
@@ -150,7 +147,14 @@ class MokaGateway extends AbstractGateway implements SupportsRefund
             return $response;
         }
 
-        // Ödeme durumunu doğrula
+        if ($response->order_number === '') {
+            $response->status = SaleResponseStatus::Error;
+            $response->message = 'Moka dönüşünde OtherTrxCode bulunamadı';
+
+            return $response;
+        }
+
+        // Dönüş tarayıcıdan gelir; ödeme, sipariş numarasıyla Moka'dan sorgulanır
         $baseUrl = $this->getBaseUrl($auth);
         $checkKey = $this->generateCheckKey($auth);
 
@@ -162,7 +166,7 @@ class MokaGateway extends AbstractGateway implements SupportsRefund
                 'CheckKey' => $checkKey,
             ],
             'PaymentDealerRequest' => [
-                'PaymentId' => (int) ($request->responseArray['trxCode'] ?? 0),
+                'OtherTrxCode' => $response->order_number,
             ],
         ];
 
@@ -171,17 +175,23 @@ class MokaGateway extends AbstractGateway implements SupportsRefund
 
         $response->private_response['response_2'] = $dic;
 
-        $paymentDetail = $dic['Data']['PaymentDetail'][0] ?? null;
-        if ($paymentDetail !== null) {
-            $paymentStatus = (int) ($paymentDetail['PaymentStatus'] ?? 0);
-            $trxStatus = (int) ($paymentDetail['TrxStatus'] ?? 0);
+        $paymentDetail = $dic['Data']['PaymentDetail'] ?? [];
+        $isPaid = strtolower((string) ($dic['ResultCode'] ?? '')) === 'success'
+            && (int) ($paymentDetail['PaymentStatus'] ?? 0) === 2
+            && (int) ($paymentDetail['TrxStatus'] ?? 0) === 1;
 
-            if ($paymentStatus === 2 && $trxStatus === 1) {
-                $response->status = SaleResponseStatus::Success;
-                $response->message = 'İşlem başarılı';
+        if ($isPaid && (string) ($paymentDetail['OtherTrxCode'] ?? '') === $response->order_number) {
+            $response->status = SaleResponseStatus::Success;
+            $response->message = 'İşlem başarılı';
 
-                return $response;
+            // İptal/iade VirtualPosOrderId ister; başarılı ödeme hareketinden (TrxType 2) alınır
+            foreach ($dic['Data']['PaymentTrxDetailList'] ?? [] as $trx) {
+                if ((int) ($trx['TrxType'] ?? 0) === 2 && (int) ($trx['TrxStatus'] ?? 0) === 1) {
+                    $response->transaction_id = trim((string) ($trx['VirtualPosOrderId'] ?? ''));
+                }
             }
+
+            return $response;
         }
 
         $response->status = SaleResponseStatus::Error;
