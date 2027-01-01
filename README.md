@@ -253,6 +253,8 @@ public function virtualPOS3DResponse(Request $request)
 }
 ```
 
+> Siparişi yalnızca `status` `Success` ise ve `$response->order_number` kendi siparişinizle aynıysa ödenmiş sayın. Yapı Kredi'de dönen numara başına sıfır eklenerek 20 haneye tamamlanır; karşılaştırırken bunu hesaba katın.
+
 ### Hosted Ödeme Dönüşü ve Güvenlik
 
 Banka dönüşü müşterinin tarayıcısından geçtiği için sahte olabilir. Kütüphane dönüşü banka imzasıyla veya bankaya sorgu atarak doğrular; doğrulayamazsa sonuç `Error` olur.
@@ -279,6 +281,7 @@ $response = SanalPosClient::resolveHostedPayment(
 | Akbank, Denizbank, QNB Finansbank, Garanti BBVA, Nestpay | Banka imzası | `merchant_storekey` |
 | PayNKolay | `hashDataV2` + işlem listesi | `merchant_storekey` (Secret Key), `merchant_user` (sx list) |
 | Payten ailesi | İşlem sorgusu | API bilgilerinin sorgu yetkisi |
+| Iyzico | Token ile sorgu + sepet numarası | — |
 | Vakıfbank | Token ile durum sorgusu | `token` |
 | Vakıf Katılım | Sipariş sorgusu | `extra['customer_id']` (müşteri no) |
 
