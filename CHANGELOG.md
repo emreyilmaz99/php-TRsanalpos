@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.2.1](https://github.com/emreyilmaz99/php-TRsanalpos/compare/v0.2.0...v0.2.1) (2027-01-01)
+
+### 🐛 Hata Düzeltmeleri
+
+* banka dönüşlerinde imza ve sipariş doğrulaması zorunlu hale getirildi ([e2b000c](https://github.com/emreyilmaz99/php-TRsanalpos/commit/e2b000c479e42808ab0d9e4ace464910eee19b19))
+
+### 📝 Dokümantasyon
+
+* dönüş doğrulaması ve yeni ayarlar eklendi (Vakıf Katılım customer_id, Vakıfbank token, PayNKolay sx list, Nestpay yalnız POST verisi) ([b1dc5ef](https://github.com/emreyilmaz99/php-TRsanalpos/commit/b1dc5ef4bf91d18e49c3624d8ab4d4576c317600))
+
 ## [0.2.0](https://github.com/emreyilmaz99/php-TRsanalpos/compare/v0.1.6...v0.2.0) (2026-06-15)
 
 ### 🚀 Yeni Özellikler
