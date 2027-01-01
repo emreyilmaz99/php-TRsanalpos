@@ -253,6 +253,37 @@ public function virtualPOS3DResponse(Request $request)
 }
 ```
 
+### Hosted Ödeme Dönüşü ve Güvenlik
+
+Banka dönüşü müşterinin tarayıcısından geçtiği için sahte olabilir. Kütüphane dönüşü banka imzasıyla veya bankaya sorgu atarak doğrular; doğrulayamazsa sonuç `Error` olur.
+
+```php
+use Emreyilmaz99\SanalPos\DTOs\Requests\HostedPaymentCallback;
+
+$response = SanalPosClient::resolveHostedPayment(
+    new HostedPaymentCallback(
+        order_number: $order->number,   // kendi kaydınızdan; $request içinden ALMAYIN
+        payload: $request->post(),      // yalnızca POST gövdesi, URL parametreleri imzayı bozar
+        token: $order->payment_token,   // initializeHostedPayment() token döndüyse (Vakıfbank'ta zorunlu)
+    ),
+    $auth
+);
+```
+
+- Siparişi yalnızca `$response->status === SaleResponseStatus::Success` ise ve `$response->order_number` kendi siparişinizle aynıysa ödenmiş sayın.
+- Sipariş numaralarını sabit uzunlukta üretin. Bazı bankalar imzada alanları ayraçsız birleştirir; değişken uzunluk, komşu siparişlerin karışmasına izin verebilir.
+- Aynı `transaction_id`'yi ikinci bir siparişte kabul etmeyin.
+
+| Sanal POS | Doğrulama | Ek gereksinim |
+| --------- | --------- | ------------- |
+| Akbank, Denizbank, QNB Finansbank, Garanti BBVA, Nestpay | Banka imzası | `merchant_storekey` |
+| PayNKolay | `hashDataV2` + işlem listesi | `merchant_storekey` (Secret Key), `merchant_user` (sx list) |
+| Payten ailesi | İşlem sorgusu | API bilgilerinin sorgu yetkisi |
+| Vakıfbank | Token ile durum sorgusu | `token` |
+| Vakıf Katılım | Sipariş sorgusu | `extra['customer_id']` (müşteri no) |
+
+Banka, Akbank/Denizbank/Garanti'de beklenenden farklı bir imza alan listesi gönderiyorsa listeyi bankadan teyit edip `extra['callback_hash_params']` ile tanımlayın; değeri dönüşten okuyup vermeyin.
+
 ### İptal İşlemi
 
 ```php
