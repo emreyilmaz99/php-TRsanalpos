@@ -47,7 +47,7 @@ class CardDataRedactor
     }
 
     /**
-     * HTTP request/response body içinde geçen kart alan adlarını otomatik maskeler.
+     * HTTP request/response body içinde geçen kart ve şifre alanlarını otomatik maskeler.
      * Türkiye'deki yaygın gateway field name varyasyonlarını kapsar.
      */
     public static function redactPayload(mixed $payload): mixed
@@ -71,52 +71,55 @@ class CardDataRedactor
     }
 
     /**
-     * Belirli field adlarının maskelenmesi gerektiğini söyler.
-     * Türkiye gateway'lerinin çeşitli isimlendirmelerini karşılar.
+     * Alan adına göre maskelenmiş değeri döner; alan hassas değilse null.
      */
+    private static function maskByKey(string $key, string $value): ?string
+    {
+        $key = strtolower(str_replace(['_', '-'], '', $key));
+
+        return match (true) {
+            preg_match('/cvv|cvc|cv2/', $key) === 1 => self::redactCvv($value),
+            preg_match('/pass|sifre|secret|storekey|merchantkey|customerkey|checkkey|^guid$/', $key) === 1 => $value === '' ? '' : '***',
+            in_array($key, ['cardnumber', 'cardno', 'cardpan', 'pan', 'number', 'ccno', 'creditcard', 'kartno', 'kkno'], true) => self::maskPan($value),
+            default => null,
+        };
+    }
+
     private static function shouldRedactKey(string $key): bool
     {
-        $normalized = strtolower(str_replace(['_', '-'], '', $key));
-
-        // CVV grubu — her zaman tamamen maskelenir
-        if (in_array($normalized, ['cvv', 'cvc', 'cv2', 'cvv2', 'cvv2val', 'cvcnumber'], true)) {
-            return true;
-        }
-
-        // PAN grubu — ilk 6 + son 4 görünür
-        return in_array($normalized, [
-            'cardnumber', 'cardno', 'pan', 'number', 'ccno', 'cc_no',
-            'creditcard', 'cardno', 'kartno', 'pan_',
-        ], true);
+        return self::maskByKey($key, '') !== null;
     }
 
     private static function redactValue(string $key, mixed $value): string
     {
-        if (! is_scalar($value)) {
-            return '***';
-        }
-        $str = (string) $value;
-        $normalized = strtolower(str_replace(['_', '-'], '', $key));
-        if (in_array($normalized, ['cvv', 'cvc', 'cv2', 'cvv2', 'cvv2val', 'cvcnumber'], true)) {
-            return self::redactCvv($str);
-        }
-
-        return self::maskPan($str);
+        return is_scalar($value) ? (string) self::maskByKey($key, (string) $value) : '***';
     }
 
     /**
-     * String body içinde 12-19 hane PAN ve form-urlencoded CVV gibi pattern'leri yakalar.
-     * XML/JSON gövdelerde kullanılır.
+     * XML, JSON, form-urlencoded ve HTML form gövdelerindeki hassas alanları maskeler.
+     * Alan adı tanınmasa da 12-19 haneli sayılar kart numarası sayılır.
      */
     private static function redactString(string $body): string
     {
-        // 12-19 hane standalone numerik → muhtemelen PAN
-        $body = preg_replace_callback(
+        $patterns = [
+            '/(<(?:\w+:)?(?<key>\w+)(?:\s[^<>]*)?>)(?<value>[^<]+)/',
+            '/("(?<key>[\w-]+)"\s*:\s*"?)(?<value>(?<=")(?:[^"\\\\]|\\\\.)+|[\d.]+)/',
+            '/((?<![^&?;\s])(?<key>[\w-]+)=)(?<value>[^&\s"<>]+)/',
+            '/(name=["\'](?<key>[\w-]+)["\'][^<>]*?value=["\'])(?<value>[^"\']+)/i',
+        ];
+
+        foreach ($patterns as $pattern) {
+            $body = preg_replace_callback(
+                $pattern,
+                static fn ($m) => $m[1] . (self::maskByKey($m['key'], $m['value']) ?? $m['value']),
+                $body
+            ) ?? '[maskelenemedi]';
+        }
+
+        return preg_replace_callback(
             '/\b\d{12,19}\b/',
             static fn ($m) => self::maskPan($m[0]),
             $body
-        ) ?? $body;
-
-        return $body;
+        ) ?? '[maskelenemedi]';
     }
 }
