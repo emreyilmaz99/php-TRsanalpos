@@ -73,17 +73,23 @@ it('PayNKolay hosted hash recipe doğrulanabilir', function () {
     expect($f['hash'])->toBe($expected);
 });
 
-it('PayNKolay hosted resolveHostedPayment RESPONSE_CODE=2 + AUTH_CODE → Success', function () {
+it('PayNKolay hosted resolveHostedPayment geçerli imza + işlem listesi → Success', function () {
     $payload = [
-        'CLIENT_REFERENCE_CODE' => 'ORDER-NKOLAY-1',
-        'RESPONSE_CODE' => '2',
-        'AUTH_CODE' => '123456',
-        'REFERENCE_CODE' => 'REF-789',
+        'CLIENT_REFERENCE_CODE' => 'ORDER-NKOLAY-1', 'MERCHANT_NO' => '400000002', 'REFERENCE_CODE' => 'REF-789',
+        'AUTH_CODE' => '123456', 'RESPONSE_CODE' => 2, 'USE_3D' => true, 'RND' => '1645700316156',
+        'INSTALLMENT' => 1, 'AUTHORIZATION_AMOUNT' => '75.50', 'CURRENCY_CODE' => 'TRY',
     ];
-    $res = (new PayNKolayGateway)->resolveHostedPayment(
-        new HostedPaymentCallback(order_number: 'ORDER-NKOLAY-1', payload: $payload),
-        payNKolayAuth()
-    );
+    $payload['hashDataV2'] = base64_encode(hash('sha512', '400000002|REF-789|123456|2|true|1645700316156|1|75.50|TRY|CUSTOMERKEY', true));
+    $gateway = new class extends PayNKolayGateway
+    {
+        protected function httpPostForm(string $url, array $params, array $headers = []): string
+        {
+            return json_encode(['RESPONSE_CODE' => 2, 'LIST' => [
+                ['REFERENCE_CODE' => 'REF-789', 'CLIENT_REFERENCE_CODE' => 'ORDER-NKOLAY-1'],
+            ]]);
+        }
+    };
+    $res = $gateway->resolveHostedPayment(new HostedPaymentCallback(order_number: 'ORDER-NKOLAY-1', payload: $payload), payNKolayAuth());
 
     expect($res->status)->toBe(SaleResponseStatus::Success);
     expect($res->transaction_id)->toBe('REF-789');

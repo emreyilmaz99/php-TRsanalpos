@@ -13,6 +13,7 @@ use Emreyilmaz99\SanalPos\DTOs\Responses\SaleResponse;
 use Emreyilmaz99\SanalPos\Enums\ResponseStatus;
 use Emreyilmaz99\SanalPos\Enums\SaleResponseStatus;
 use Emreyilmaz99\SanalPos\Gateways\AbstractGateway;
+use Emreyilmaz99\SanalPos\Support\CallbackVerifier;
 use Emreyilmaz99\SanalPos\Support\StringHelper;
 
 class VakifKatilimGateway extends AbstractGateway implements SupportsHostedPayment
@@ -24,6 +25,8 @@ class VakifKatilimGateway extends AbstractGateway implements SupportsHostedPayme
     private string $url3DProvisionLive = 'https://boa.vakifkatilim.com.tr/VirtualPOS.Gateway/Home/ThreeDModelProvisionGate';
 
     private string $urlCommonPaymentPage = 'https://boa.vakifkatilim.com.tr/VirtualPOS.Gateway/CommonPaymentPage/CommonPaymentPage';
+
+    private string $urlOrderQuery = 'https://boa.vakifkatilim.com.tr/VirtualPOS.Gateway/Home/SelectOrderByMerchantOrderId';
 
     public function sale(SaleRequest $request, MerchantAuth $auth): SaleResponse
     {
@@ -263,7 +266,8 @@ XML;
     }
 
     // Hosted callback: Vakıf Katılım success/fail URL'ye XML body POST eder.
-    // Başarı: ResponseCode='00' + AuthCode + ProvisionNumber.
+    // Dönüş imzasızdır; başarı iddiası sipariş sorgusuyla bankadan doğrulanır.
+    // Sorgu için $auth->extra['customer_id'] (müşteri numarası) gerekir.
     public function resolveHostedPayment(HostedPaymentCallback $callback, MerchantAuth $auth): SaleResponse
     {
         $payload = $callback->payload;
@@ -278,9 +282,29 @@ XML;
         $authCode = (string) ($payload['AuthCode'] ?? '');
 
         if ($responseCode === '00' && ! empty($authCode)) {
+            if (! CallbackVerifier::orderMatches($callback, $response->order_number)) {
+                $response->message = 'Banka dönüşü doğrulanamadı: sipariş numarası uyuşmuyor';
+
+                return $response;
+            }
+
+            if ((string) $auth->getExtra('customer_id', '') === '') {
+                $response->message = "Ödeme doğrulanamadı: MerchantAuth extra['customer_id'] tanımlı değil";
+
+                return $response;
+            }
+
+            $order = $this->findPaidOrder($response->order_number, $auth);
+            if ($order === null) {
+                $response->message = 'Ödeme bankadan doğrulanamadı';
+
+                return $response;
+            }
+
+            $response->private_response = ['callback' => $payload, 'status' => $order];
             $response->status = SaleResponseStatus::Success;
             $response->message = 'Ödeme başarılı';
-            $response->transaction_id = (string) ($payload['ProvisionNumber'] ?? $payload['OrderId'] ?? $authCode);
+            $response->transaction_id = (string) ($order['ProvNumber'] ?? $order['OrderId'] ?? '');
         } else {
             $response->message = $payload['ResponseMessage'] ?? "Ödeme başarısız (kod: $responseCode)";
         }
@@ -292,4 +316,41 @@ XML;
 
     // toKurus, sha1Base64 ve xmlRequest
     // StringHelper ve MakesHttpRequests trait'ü üzerinden sağlanır.
+
+    /**
+     * Siparişin ödendiğini bankadan sorgular (SelectOrderByMerchantOrderId).
+     *
+     * @return array<string, mixed>|null Ödenmiş sipariş kaydı, yoksa null
+     */
+    private function findPaidOrder(string $orderNumber, MerchantAuth $auth): ?array
+    {
+        $hashedPassword = StringHelper::sha1Base64($auth->merchant_storekey);
+
+        $xml = StringHelper::toXml([
+            'MerchantId' => $auth->merchant_id,
+            'CustomerId' => (string) $auth->getExtra('customer_id', ''),
+            'UserName' => $auth->merchant_user,
+            'SubMerchantId' => (string) $auth->getExtra('sub_merchant_id', '0'),
+            'MerchantOrderId' => $orderNumber,
+            'HashData' => StringHelper::sha1Base64($auth->merchant_id . $orderNumber . $auth->merchant_user . $hashedPassword),
+        ], 'VPosMessageContract', 'utf-8');
+
+        $dic = StringHelper::xmlToDictionary($this->httpPostXml($this->urlOrderQuery, $xml));
+        if (($dic['ResponseCode'] ?? '') !== '00') {
+            return null;
+        }
+
+        $orders = is_array($dic['VPosOrderData'] ?? null) ? $dic['VPosOrderData'] : [];
+        foreach ($orders as $order) {
+            if (is_array($order)
+                && ($order['MerchantOrderId'] ?? '') === $orderNumber
+                && ($order['ResponseCode'] ?? '') === '00'
+                && ($order['TransactionStatus'] ?? '') === '1'
+                && ($order['LastOrderStatus'] ?? '') === '1') {
+                return $order;
+            }
+        }
+
+        return null;
+    }
 }

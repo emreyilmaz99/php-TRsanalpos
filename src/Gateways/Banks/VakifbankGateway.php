@@ -18,6 +18,7 @@ use Emreyilmaz99\SanalPos\DTOs\Responses\SaleResponse;
 use Emreyilmaz99\SanalPos\Enums\ResponseStatus;
 use Emreyilmaz99\SanalPos\Enums\SaleResponseStatus;
 use Emreyilmaz99\SanalPos\Gateways\AbstractGateway;
+use Emreyilmaz99\SanalPos\Support\CallbackVerifier;
 use Emreyilmaz99\SanalPos\Support\StringHelper;
 
 class VakifbankGateway extends AbstractGateway implements SupportsHostedPayment, SupportsRefund
@@ -365,7 +366,7 @@ class VakifbankGateway extends AbstractGateway implements SupportsHostedPayment,
             return $response;
         }
 
-        // Final status query (opsiyonel — token ile kesin durum sorgulanır)
+        // Dönüş imzasızdır; kesin durum yalnızca token ile bankadan sorgulanır.
         $token = $callback->token ?? ($payload['Ptkn'] ?? null);
         if (! empty($token)) {
             $statusBody = [
@@ -379,30 +380,30 @@ class VakifbankGateway extends AbstractGateway implements SupportsHostedPayment,
             $statusDic = StringHelper::xmlToDictionary($statusResp, 'VposTransactionResponse');
             $response->private_response = ['callback' => $payload, 'status' => $statusDic];
 
-            if (($statusDic['ResultCode'] ?? '') === '0000') {
+            $resultCode = (string) ($statusDic['ResultCode'] ?? $statusDic['Rc'] ?? '');
+            if ($resultCode === '0000') {
+                // Token başka bir siparişe ait olabilir; siparişi payload değil bankanın yanıtı belirler.
+                $bankOrder = (string) ($statusDic['OrderId'] ?? $statusDic['OrderID'] ?? '');
+                if (! CallbackVerifier::orderMatches($callback, $bankOrder)) {
+                    $response->message = 'Banka dönüşü doğrulanamadı: ödeme bu siparişe ait değil';
+
+                    return $response;
+                }
+
                 $response->status = SaleResponseStatus::Success;
                 $response->message = 'Ödeme başarılı';
+                $response->order_number = $bankOrder;
                 $response->transaction_id = (string) ($statusDic['TransactionId'] ?? '');
 
                 return $response;
             }
 
-            $response->message = $statusDic['ResultDetail'] ?? 'Durum sorgusu başarısız';
+            $response->message = $statusDic['ResultDetail'] ?? ($statusDic['Message'] ?? 'Durum sorgusu başarısız');
 
             return $response;
         }
 
-        // Token yoksa callback'in kendi alanlarını dene
-        $authCode = $payload['AuthCode'] ?? '';
-        if (! empty($authCode)) {
-            $response->status = SaleResponseStatus::Success;
-            $response->message = 'Ödeme başarılı';
-            $response->transaction_id = (string) ($payload['Tid'] ?? $payload['TransactionId'] ?? $authCode);
-
-            return $response;
-        }
-
-        $response->message = 'Ödeme doğrulanamadı (token yok, AuthCode yok)';
+        $response->message = 'Ödeme doğrulanamadı: PaymentToken yok, bankadan durum sorgulanamıyor';
 
         return $response;
     }

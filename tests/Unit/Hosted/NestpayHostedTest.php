@@ -91,13 +91,14 @@ it('NestPay hosted resolveHostedPayment ProcReturnCode=00 + mdStatus=1 ile Succe
     $auth = nestpayIsBankasiAuth();
 
     $payload = [
-        'oid' => 'ORDER-NESTPAY-1',
+        'clientid' => '700655000200',
         'mdStatus' => '1',
+        'oid' => 'ORDER-NESTPAY-1',
         'ProcReturnCode' => '00',
+        'Response' => 'Approved',
         'TransId' => 'TX-555',
-        'HASHPARAMS' => '',
-        'HASH' => '',
     ];
+    $payload['HASH'] = base64_encode(hash('sha512', '700655000200|1|ORDER-NESTPAY-1|00|Approved|TX-555|TRPS0200', true));
 
     $res = $gw->resolveHostedPayment(new HostedPaymentCallback(order_number: 'ORDER-NESTPAY-1', payload: $payload), $auth);
 

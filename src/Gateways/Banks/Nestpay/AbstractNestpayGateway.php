@@ -29,6 +29,7 @@ use Emreyilmaz99\SanalPos\Enums\ResponseStatus;
 use Emreyilmaz99\SanalPos\Enums\SaleQueryResponseStatus;
 use Emreyilmaz99\SanalPos\Enums\SaleQueryTransactionStatus;
 use Emreyilmaz99\SanalPos\Enums\SaleResponseStatus;
+use Emreyilmaz99\SanalPos\Support\CallbackVerifier;
 use Emreyilmaz99\SanalPos\Support\MakesHttpRequests;
 use Emreyilmaz99\SanalPos\Support\StringHelper;
 use Emreyilmaz99\SanalPos\Support\TokenizationStubs;
@@ -348,41 +349,31 @@ abstract class AbstractNestpayGateway implements SupportsHostedPayment, Supports
         );
     }
 
-    // Hosted mode docs: NestPay bank POSTs back to okUrl/failUrl with mdStatus + HASHPARAMS + HASH;
-    // hash recipe = base64(sha512(concat(HASHPARAMS değerleri) + storekey)).
+    // Banka okUrl/failUrl'e POST eder. İstek hashAlgorithm=ver3 ile gittiği için dönüş de ver3 imzalıdır
+    // ve imza POST edilen tüm alanları kapsar; payload'a yalnızca POST gövdesi verilmelidir.
     public function resolveHostedPayment(HostedPaymentCallback $callback, MerchantAuth $auth): SaleResponse
     {
         $payload = $callback->payload;
 
         $response = new SaleResponse(
             status: SaleResponseStatus::Error,
-            order_number: $payload['oid'] ?? $callback->order_number,
+            order_number: (string) ($payload['oid'] ?? $callback->order_number),
             message: 'Hosted ödeme doğrulanamadı',
             private_response: $payload,
         );
 
-        $hashParams = $payload['HASHPARAMS'] ?? $payload['hashparams'] ?? '';
-        $providedHash = $payload['HASH'] ?? $payload['hash'] ?? '';
+        if (! $this->isCallbackAuthentic($payload, $auth) || ! CallbackVerifier::orderMatches($callback, $response->order_number)) {
+            $response->message = 'Hosted ödeme hash doğrulaması başarısız';
 
-        if (! empty($hashParams) && ! empty($providedHash)) {
-            $fields = array_filter(explode(':', $hashParams), static fn ($f) => $f !== '');
-            $concat = '';
-            foreach ($fields as $f) {
-                $concat .= (string) ($payload[$f] ?? '');
-            }
-            $expected = $this->getHash($concat . $auth->merchant_storekey);
-
-            if (! hash_equals($expected, $providedHash)) {
-                $response->message = 'Hosted ödeme hash doğrulaması başarısız';
-
-                return $response;
-            }
+            return $response;
         }
 
         $mdStatus = (string) ($payload['mdStatus'] ?? '');
         $procReturnCode = (string) ($payload['ProcReturnCode'] ?? '');
 
-        if (in_array($mdStatus, ['1', '2', '3', '4'], true) && $procReturnCode === '00') {
+        $approved = CallbackVerifier::value($payload, 'Response') === 'Approved';
+
+        if (in_array($mdStatus, ['1', '2', '3', '4'], true) && $procReturnCode === '00' && $approved) {
             $response->status = SaleResponseStatus::Success;
             $response->message = 'İşlem başarıyla tamamlandı';
             $response->transaction_id = (string) ($payload['TransId'] ?? '');
@@ -391,6 +382,37 @@ abstract class AbstractNestpayGateway implements SupportsHostedPayment, Supports
         }
 
         return $response;
+    }
+
+    /**
+     * ver3: HASH = base64(SHA512(alan adına göre sıralı tüm değerler + storekey)), ayraç '|'.
+     *
+     * @param  array<string, mixed>  $payload
+     */
+    private function isCallbackAuthentic(array $payload, MerchantAuth $auth): bool
+    {
+        if (CallbackVerifier::value($payload, 'clientid') !== $auth->merchant_id) {
+            return false;
+        }
+
+        uksort($payload, static fn ($a, $b) => strnatcasecmp((string) $a, (string) $b));
+
+        $values = [];
+        foreach (array_keys($payload) as $field) {
+            // nationalidno bazı bankaların dönüşünde bulunur ama imzaya dahil edilmez.
+            if (! in_array(strtolower((string) $field), ['hash', 'encoding', 'nationalidno'], true)) {
+                $values[] = CallbackVerifier::value($payload, (string) $field);
+            }
+        }
+        $values[] = $auth->merchant_storekey;
+
+        $escaped = str_replace('|', '\\|', str_replace('\\', '\\\\', $values));
+
+        return CallbackVerifier::matches(
+            $this->getHash(implode('|', $escaped)),
+            CallbackVerifier::value($payload, 'HASH'),
+            $auth->merchant_storekey,
+        );
     }
 
     /**

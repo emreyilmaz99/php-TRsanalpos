@@ -19,6 +19,7 @@ use Emreyilmaz99\SanalPos\Enums\Currency;
 use Emreyilmaz99\SanalPos\Enums\ResponseStatus;
 use Emreyilmaz99\SanalPos\Enums\SaleResponseStatus;
 use Emreyilmaz99\SanalPos\Gateways\AbstractGateway;
+use Emreyilmaz99\SanalPos\Support\CallbackVerifier;
 use Emreyilmaz99\SanalPos\Support\StringHelper;
 
 class AkbankGateway extends AbstractGateway implements SupportsHostedPayment, SupportsRefund
@@ -385,7 +386,12 @@ class AkbankGateway extends AbstractGateway implements SupportsHostedPayment, Su
         $responseCode = (string) ($payload['responseCode'] ?? '');
         $mdStatus = (string) ($payload['mdStatus'] ?? '');
 
-        if ($responseCode === 'VPS-0000' && in_array($mdStatus, ['1', '2', '3', '4'], true)) {
+        // Gerçek dönüşlerde mdStatus her zaman bulunmaz; imzalı authCode provizyonun alındığını gösterir.
+        $claimsSuccess = $responseCode === 'VPS-0000' && in_array($mdStatus, ['', '1', '2', '3', '4'], true);
+
+        if ($claimsSuccess && ! ($this->isCallbackAuthentic($payload, $auth) && CallbackVerifier::orderMatches($callback, $response->order_number))) {
+            $response->message = 'Banka dönüşü doğrulanamadı: imza veya sipariş numarası geçersiz';
+        } elseif ($claimsSuccess) {
             $response->status = SaleResponseStatus::Success;
             $response->message = 'İşlem başarılı';
             $response->transaction_id = (string) ($payload['authCode'] ?? ($payload['hostTransactionId'] ?? ''));
@@ -399,6 +405,39 @@ class AkbankGateway extends AbstractGateway implements SupportsHostedPayment, Su
     }
 
     // --- Private helpers ---
+
+    /**
+     * hash = base64(HMAC-SHA512(hashParams alanlarının değerleri, secretKey)), liste ayracı '+'.
+     *
+     * @param  array<string, mixed>  $payload
+     */
+    private function isCallbackAuthentic(array $payload, MerchantAuth $auth): bool
+    {
+        $signed = CallbackVerifier::signedValues(
+            $payload,
+            CallbackVerifier::value($payload, 'hashParams'),
+            '+',
+            [
+                'txnCode', 'responseCode', 'responseMessage', 'hostResponseCode', 'hostMessage', 'txnDateTime',
+                'merchantSafeId', 'terminalSafeId', 'orderId', 'cardHolderName', 'authCode', 'rrn', 'batchNumber',
+                'stan', 'additionalInstallCount', 'deferingMonth', 'ccbEarnedRewardAmount', 'ccbBalanceRewardAmount',
+                'ccbRewardDesc', 'pcbEarnedRewardAmount', 'pcbBalanceRewardAmount', 'pcbRewardDesc',
+                'xcbEarnedRewardAmount', 'xcbBalanceRewardAmount', 'xcbRewardDesc',
+            ],
+            ['responseCode', 'merchantSafeId', 'terminalSafeId', 'orderId', 'authCode'],
+            $auth,
+        );
+
+        return $signed !== null
+            && CallbackVerifier::value($payload, 'authCode') !== ''
+            && CallbackVerifier::value($payload, 'merchantSafeId') === $auth->merchant_user
+            && CallbackVerifier::value($payload, 'terminalSafeId') === $auth->merchant_password
+            && CallbackVerifier::matches(
+                $this->hmacHash($signed, $auth->merchant_storekey),
+                CallbackVerifier::value($payload, 'hash'),
+                $auth->merchant_storekey,
+            );
+    }
 
     private function jsonRequest(array $params, string $url, MerchantAuth $auth): string
     {

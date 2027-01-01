@@ -18,6 +18,7 @@ use Emreyilmaz99\SanalPos\DTOs\Responses\SaleResponse;
 use Emreyilmaz99\SanalPos\Enums\ResponseStatus;
 use Emreyilmaz99\SanalPos\Enums\SaleResponseStatus;
 use Emreyilmaz99\SanalPos\Gateways\AbstractGateway;
+use Emreyilmaz99\SanalPos\Support\CallbackVerifier;
 use Emreyilmaz99\SanalPos\Support\StringHelper;
 
 class QNBFinansbankGateway extends AbstractGateway implements SupportsHostedPayment, SupportsRefund
@@ -128,7 +129,12 @@ class QNBFinansbankGateway extends AbstractGateway implements SupportsHostedPaym
         $response->order_number = $request->responseArray['OrderId'] ?? '';
         $response->transaction_id = $request->responseArray['AuthCode'] ?? '';
 
-        if (($request->responseArray['ProcReturnCode'] ?? '') === '00') {
+        $claimsSuccess = ($request->responseArray['ProcReturnCode'] ?? '') === '00';
+
+        if ($claimsSuccess && ! $this->isCallbackAuthentic($request->responseArray, $auth)) {
+            $response->status = SaleResponseStatus::Error;
+            $response->message = 'Banka dönüşü doğrulanamadı: imza veya sipariş numarası geçersiz';
+        } elseif ($claimsSuccess) {
             $response->status = SaleResponseStatus::Success;
             $response->message = 'İşlem başarılı';
         } elseif (! empty($request->responseArray['ErrMsg'])) {
@@ -261,7 +267,11 @@ class QNBFinansbankGateway extends AbstractGateway implements SupportsHostedPaym
             private_response: $payload,
         );
 
-        if (($payload['ProcReturnCode'] ?? '') === '00') {
+        $claimsSuccess = ($payload['ProcReturnCode'] ?? '') === '00';
+
+        if ($claimsSuccess && ! ($this->isCallbackAuthentic($payload, $auth) && CallbackVerifier::orderMatches($callback, $response->order_number))) {
+            $response->message = 'Banka dönüşü doğrulanamadı: imza veya sipariş numarası geçersiz';
+        } elseif ($claimsSuccess) {
             $response->status = SaleResponseStatus::Success;
             $response->message = 'İşlem başarılı';
         } else {
@@ -275,4 +285,33 @@ class QNBFinansbankGateway extends AbstractGateway implements SupportsHostedPaym
 
     // sha1Base64, parseSemicolonResponse ve formRequest
     // StringHelper ve MakesHttpRequests trait'ü üzerinden sağlanır.
+
+    /**
+     * ResponseHash = base64(SHA1(MerchantId + storekey + OrderId + AuthCode + ProcReturnCode + 3DStatus + ResponseRnd + UserCode)).
+     *
+     * @param  array<string, mixed>  $payload
+     */
+    private function isCallbackAuthentic(array $payload, MerchantAuth $auth): bool
+    {
+        $orderId = CallbackVerifier::value($payload, 'OrderId');
+        $authCode = CallbackVerifier::value($payload, 'AuthCode');
+        $threeDStatus = CallbackVerifier::value($payload, '3DStatus');
+        $responseRnd = CallbackVerifier::value($payload, 'ResponseRnd');
+
+        // Değerler ayraçsız birleştiği için reddedilmiş bir işlemin imzası, alan sınırları
+        // kaydırılarak onay gibi gösterilebilir; biçim kontrolleri bunu engeller.
+        if ($orderId === ''
+            || preg_match('/^[A-Z0-9]{6}$/Di', $authCode) !== 1
+            || preg_match('/^\d$/D', $threeDStatus) !== 1
+            || strlen($responseRnd) < 16) {
+            return false;
+        }
+
+        $expected = StringHelper::sha1Base64(
+            $auth->merchant_id . $auth->merchant_storekey . $orderId . $authCode .
+            CallbackVerifier::value($payload, 'ProcReturnCode') . $threeDStatus . $responseRnd . $auth->merchant_user
+        );
+
+        return CallbackVerifier::matches($expected, CallbackVerifier::value($payload, 'ResponseHash'), $auth->merchant_storekey);
+    }
 }

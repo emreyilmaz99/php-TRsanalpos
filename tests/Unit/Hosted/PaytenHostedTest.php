@@ -42,8 +42,16 @@ function paytenHostedRequest(): HostedPaymentRequest
     );
 }
 
-it('Payten hosted resolveHostedPayment responseCode=00 ile Success döner', function () {
-    $gw = new PaytenGateway;
+it('Payten hosted resolveHostedPayment responseCode=00 + onaylı sorgu ile Success döner', function () {
+    $gw = new class extends PaytenGateway
+    {
+        protected function formRequest(array $params, string $url): string
+        {
+            return json_encode(['responseCode' => '00', 'transactionList' => [
+                ['pgTranId' => 'PG-TX-77', 'transactionStatus' => 'AP', 'transactionType' => 'SALE', 'amount' => 149.9],
+            ]]);
+        }
+    };
 
     $payload = [
         'responseCode' => '00',

@@ -23,6 +23,7 @@ use Emreyilmaz99\SanalPos\Enums\Currency;
 use Emreyilmaz99\SanalPos\Enums\ResponseStatus;
 use Emreyilmaz99\SanalPos\Enums\SaleResponseStatus;
 use Emreyilmaz99\SanalPos\Gateways\AbstractGateway;
+use Emreyilmaz99\SanalPos\Support\CallbackVerifier;
 use Emreyilmaz99\SanalPos\Support\StringHelper;
 
 class PayNKolayGateway extends AbstractGateway implements SupportsHostedPayment, SupportsRefund
@@ -335,7 +336,8 @@ class PayNKolayGateway extends AbstractGateway implements SupportsHostedPayment,
     }
 
     // Hosted callback: N Kolay başarılı işlemde RESPONSE_CODE=2 + AUTH_CODE + REFERENCE_CODE döner.
-    // RESPONSE_HASH varsa doğrulanır (success_url ve fail_url'i bilen başkası taklit edemez).
+    // hashDataV2 zorunludur; ancak sipariş numarasını kapsamaz, bu yüzden işlemin bu siparişe ait
+    // olduğu ayrıca PaymentList sorgusuyla doğrulanır (merchant_user = sx list).
     public function resolveHostedPayment(HostedPaymentCallback $callback, MerchantAuth $auth): SaleResponse
     {
         $payload = $callback->payload;
@@ -351,6 +353,18 @@ class PayNKolayGateway extends AbstractGateway implements SupportsHostedPayment,
         $referenceCode = (string) ($payload['REFERENCE_CODE'] ?? '');
 
         if ($responseCode === 2 && ! empty($authCode) && $authCode !== '0' && ! empty($referenceCode)) {
+            if (! $this->isCallbackAuthentic($payload, $auth) || ! CallbackVerifier::orderMatches($callback, $response->order_number)) {
+                $response->message = 'Banka dönüşü doğrulanamadı: imza veya sipariş numarası geçersiz';
+
+                return $response;
+            }
+
+            if (! $this->paymentBelongsToOrder($referenceCode, $response->order_number, $auth)) {
+                $response->message = 'Ödemenin bu siparişe ait olduğu doğrulanamadı';
+
+                return $response;
+            }
+
             $response->status = SaleResponseStatus::Success;
             $response->message = 'Ödeme başarılı';
             $response->transaction_id = $referenceCode;
@@ -362,6 +376,59 @@ class PayNKolayGateway extends AbstractGateway implements SupportsHostedPayment,
     }
 
     // --- Private helpers ---
+
+    /**
+     * hashDataV2 = base64(SHA512(alanlar + secret key)), ayraç '|'.
+     *
+     * @see https://paynkolay.com.tr/entegrasyon/05-hash-response.php
+     *
+     * @param  array<string, mixed>  $payload
+     */
+    private function isCallbackAuthentic(array $payload, MerchantAuth $auth): bool
+    {
+        $values = [];
+        foreach ([
+            'MERCHANT_NO', 'REFERENCE_CODE', 'AUTH_CODE', 'RESPONSE_CODE', 'USE_3D',
+            'RND', 'INSTALLMENT', 'AUTHORIZATION_AMOUNT', 'CURRENCY_CODE',
+        ] as $field) {
+            $values[] = CallbackVerifier::value($payload, $field);
+        }
+        $values[] = $auth->merchant_storekey;
+
+        return CallbackVerifier::matches(
+            base64_encode(hash('sha512', implode('|', $values), true)),
+            CallbackVerifier::value($payload, 'hashDataV2'),
+            $auth->merchant_storekey,
+        );
+    }
+
+    /**
+     * İşlem listesinde bu referansın bu siparişle kayıtlı olduğunu kontrol eder.
+     */
+    private function paymentBelongsToOrder(string $referenceCode, string $orderNumber, MerchantAuth $auth): bool
+    {
+        $params = [
+            'sx' => $auth->merchant_user,
+            'startDate' => date('d.m.Y', strtotime('-1 day')),
+            'endDate' => date('d.m.Y', strtotime('+1 day')),
+            'clientRefCode' => $orderNumber,
+        ];
+        $params['hashDatav2'] = base64_encode(hash('sha512', implode('|', [...array_values($params), $auth->merchant_storekey]), true));
+
+        $dic = json_decode($this->formRequest($params, $this->getBaseUrl($auth) . '/Vpos/Payment/PaymentList'), true);
+
+        foreach (is_array($dic) ? $dic : [] as $list) {
+            foreach (is_array($list) ? $list : [] as $payment) {
+                if (is_array($payment)
+                    && CallbackVerifier::value($payment, 'REFERENCE_CODE') === $referenceCode
+                    && CallbackVerifier::value($payment, 'CLIENT_REFERENCE_CODE') === $orderNumber) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
 
     private function getBaseUrl(MerchantAuth $auth): string
     {

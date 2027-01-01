@@ -10,7 +10,7 @@
  *     installment + storeKey + securityData
  *   ))
  *
- * Callback hash: base64(SHA1(hashparamsval + storeKey)).
+ * Callback hash: upper(SHA512(hashparams alanlarının değerleri + storeKey)).
  *
  * MerchantAuth mapping: merchant_id=MerchantID, merchant_user=TerminalID,
  * merchant_password=ProvisionPassword, merchant_storekey=StoreKey.
@@ -114,29 +114,32 @@ it('Garanti hosted secure3dhash SHA512 recipe\'ini doğru hesaplar', function ()
     expect($f['txnamount'])->toBe($amount);
 });
 
-it('Garanti hosted resolveHostedPayment geçerli hash + Approved → Success', function () {
-    $gw = new GarantiBBVAGateway;
-    $auth = garantiHostedAuth();
-    $storeKey = $auth->merchant_storekey;
+/**
+ * @param  array<string, string>  $overrides
+ * @return array<string, string>
+ */
+function garantiSignedCallback(array $overrides = [], string $algorithm = 'sha512'): array
+{
+    $payload = array_merge([
+        'clientid' => '30691297', 'oid' => 'ORDER-GAR-1', 'authcode' => '123456', 'procreturncode' => '00',
+        'response' => 'Approved', 'mdstatus' => '1', 'cavv' => 'CAVV', 'eci' => '02', 'md' => 'MD', 'rnd' => 'RND',
+    ], $overrides);
+    $signed = implode('', $payload) . '12345678';
+    $payload['hashparams'] = 'clientid:oid:authcode:procreturncode:response:mdstatus:cavv:eci:md:rnd:';
+    $payload['hash'] = $algorithm === 'sha512' ? strtoupper(hash('sha512', $signed)) : base64_encode(sha1($signed, true));
 
-    // Simüle edilmiş callback: hashparamsval olarak hazır gelir
-    $hashParamsVal = 'ORDER-GAR-1' . '20000' . '00' . '1' . 'Approved';
-    $hash = base64_encode(sha1($hashParamsVal . $storeKey, true));
+    return $payload;
+}
 
-    $payload = [
-        'oid' => 'ORDER-GAR-1',
-        'mdstatus' => '1',
-        'procreturncode' => '00',
-        'response' => 'Approved',
-        'authcode' => 'AUTH-9988',
-        'hashparamsval' => $hashParamsVal,
-        'hash' => $hash,
-    ];
-    $res = $gw->resolveHostedPayment(new HostedPaymentCallback(order_number: 'ORDER-GAR-1', payload: $payload), $auth);
+it('Garanti hosted resolveHostedPayment geçerli hash + Approved → Success', function (string $algorithm) {
+    $res = (new GarantiBBVAGateway)->resolveHostedPayment(
+        new HostedPaymentCallback(order_number: 'ORDER-GAR-1', payload: garantiSignedCallback(algorithm: $algorithm)),
+        garantiHostedAuth()
+    );
 
     expect($res->status)->toBe(SaleResponseStatus::Success);
-    expect($res->transaction_id)->toBe('AUTH-9988');
-});
+    expect($res->transaction_id)->toBe('123456');
+})->with(['sha512', 'sha1']);
 
 it('Garanti hosted resolveHostedPayment geçersiz hash callback\'i reddeder', function () {
     $gw = new GarantiBBVAGateway;
@@ -156,47 +159,10 @@ it('Garanti hosted resolveHostedPayment geçersiz hash callback\'i reddeder', fu
 });
 
 it('Garanti hosted resolveHostedPayment mdstatus≠1 → Error', function () {
-    $gw = new GarantiBBVAGateway;
-    $auth = garantiHostedAuth();
-    // Hash valid yapalım ki diğer koşullar test edilsin
-    $hashParamsVal = 'declined';
-    $hash = base64_encode(sha1($hashParamsVal . $auth->merchant_storekey, true));
-
-    $payload = [
-        'oid' => 'X',
-        'mdstatus' => '0',
-        'procreturncode' => '99',
-        'response' => 'Declined',
-        'mderrormessage' => 'auth fail',
-        'hashparamsval' => $hashParamsVal,
-        'hash' => $hash,
-    ];
-    $res = $gw->resolveHostedPayment(new HostedPaymentCallback(order_number: 'X', payload: $payload), $auth);
+    $payload = garantiSignedCallback(['authcode' => '', 'procreturncode' => '99', 'response' => 'Declined', 'mdstatus' => '0']);
+    $payload['mderrormessage'] = 'auth fail';
+    $res = (new GarantiBBVAGateway)->resolveHostedPayment(new HostedPaymentCallback(order_number: 'ORDER-GAR-1', payload: $payload), garantiHostedAuth());
 
     expect($res->status)->toBe(SaleResponseStatus::Error);
     expect($res->message)->toBe('auth fail');
-});
-
-it('Garanti hosted resolveHostedPayment hashparamsval yoksa hashparams field listesinden inşa eder', function () {
-    $gw = new GarantiBBVAGateway;
-    $auth = garantiHostedAuth();
-
-    // hashparamsval YOK, sadece hashparams field listesi var
-    $payload = [
-        'oid' => 'ORDER-GAR-2',
-        'mdstatus' => '1',
-        'procreturncode' => '00',
-        'response' => 'Approved',
-        'authcode' => 'AUTH-X',
-        'hashparams' => 'oid:procreturncode:response:',
-        // hashparamsval YOK
-    ];
-
-    // Manuel inşa: oid + procreturncode + response = 'ORDER-GAR-200Approved'
-    $expectedConcat = 'ORDER-GAR-2' . '00' . 'Approved';
-    $payload['hash'] = base64_encode(sha1($expectedConcat . $auth->merchant_storekey, true));
-
-    $res = $gw->resolveHostedPayment(new HostedPaymentCallback(order_number: 'ORDER-GAR-2', payload: $payload), $auth);
-
-    expect($res->status)->toBe(SaleResponseStatus::Success);
 });

@@ -19,6 +19,7 @@ use Emreyilmaz99\SanalPos\Enums\Currency;
 use Emreyilmaz99\SanalPos\Enums\ResponseStatus;
 use Emreyilmaz99\SanalPos\Enums\SaleResponseStatus;
 use Emreyilmaz99\SanalPos\Gateways\AbstractGateway;
+use Emreyilmaz99\SanalPos\Support\CallbackVerifier;
 use Emreyilmaz99\SanalPos\Support\StringHelper;
 
 class GarantiBBVAGateway extends AbstractGateway implements SupportsHostedPayment, SupportsRefund
@@ -488,7 +489,8 @@ class GarantiBBVAGateway extends AbstractGateway implements SupportsHostedPaymen
             private_response: $payload,
         );
 
-        $hashValid = $this->validateCallbackHash($payload, $auth->merchant_storekey);
+        $hashValid = $this->validateCallbackHash($payload, $auth)
+            && CallbackVerifier::orderMatches($callback, CallbackVerifier::value($payload, 'oid'));
 
         $mdStatus = (string) ($payload['mdstatus'] ?? '');
         $procReturnCode = (string) ($payload['procreturncode'] ?? '');
@@ -513,36 +515,35 @@ class GarantiBBVAGateway extends AbstractGateway implements SupportsHostedPaymen
     }
 
     /**
-     * Garanti OOS callback hash doğrulaması.
-     * Algoritma: base64(SHA1(hashparamsval + storeKey)).
-     * Garanti `hashparamsval`'i çoğunlukla hazır gönderir; yoksa hashparams field
-     * listesindeki değerleri concat ederek inşa ederiz.
+     * hash = upper(SHA512(hashparams alanlarının değerleri + storeKey)) (apiversion 512);
+     * eski sürümde base64(SHA1(...)). Liste ayracı ':'.
+     *
+     * Dönüşteki hashparamsval kullanılmaz: alanlardan bağımsız yazılabildiği için
+     * başka bir işlemin imzasının taşınmasına izin verir.
+     *
+     * @param  array<string, mixed>  $payload
      */
-    private function validateCallbackHash(array $payload, string $storeKey): bool
+    private function validateCallbackHash(array $payload, MerchantAuth $auth): bool
     {
-        $providedHash = (string) ($payload['hash'] ?? '');
-        if ($providedHash === '') {
+        $fields = ['clientid', 'oid', 'authcode', 'procreturncode', 'response', 'mdstatus', 'cavv', 'eci', 'md', 'rnd'];
+        $signed = CallbackVerifier::signedValues(
+            $payload,
+            CallbackVerifier::value($payload, 'hashparams'),
+            ':',
+            $fields,
+            ['clientid', 'oid', 'authcode', 'procreturncode', 'response', 'mdstatus'],
+            $auth,
+        );
+
+        if ($signed === null || CallbackVerifier::value($payload, 'clientid') !== $auth->merchant_user) {
             return false;
         }
 
-        $hashParamsVal = (string) ($payload['hashparamsval'] ?? '');
-        if ($hashParamsVal === '') {
-            $hashParams = (string) ($payload['hashparams'] ?? '');
-            foreach (explode(':', $hashParams) as $field) {
-                if ($field === '') {
-                    continue;
-                }
-                $hashParamsVal .= (string) ($payload[$field] ?? '');
-            }
-        }
+        $storeKey = $auth->merchant_storekey;
+        $providedHash = CallbackVerifier::value($payload, 'hash');
 
-        if ($hashParamsVal === '') {
-            return false;
-        }
-
-        $expected = base64_encode(sha1($hashParamsVal . $storeKey, true));
-
-        return hash_equals($expected, $providedHash);
+        return CallbackVerifier::matches(strtoupper(hash('sha512', $signed . $storeKey)), $providedHash, $storeKey)
+            || CallbackVerifier::matches(base64_encode(sha1($signed . $storeKey, true)), $providedHash, $storeKey);
     }
 
     // --- Private helpers ---

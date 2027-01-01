@@ -53,22 +53,28 @@ it('Vakıfbank hosted resolveHostedPayment Rc≠0000 callback\'i reddeder', func
     expect($res->message)->toBe('Geçersiz İstek');
 });
 
-it('Vakıfbank hosted resolveHostedPayment token+AuthCode varsa direkt Success', function () {
+it('Vakıfbank hosted sonucu ve siparişi token sorgusundan alır', function (string $expectedOrder, SaleResponseStatus $status) {
     $auth = new MerchantAuth(
         bank_code: '0015',
         merchant_id: 'MID', merchant_user: 'TID', merchant_password: 'PW',
         merchant_storekey: '', test_platform: true,
     );
+    $gateway = new class extends VakifbankGateway
+    {
+        protected function httpPostForm(string $url, array $params, array $headers = []): string
+        {
+            return '<VposTransactionResponse><Rc>0000</Rc><OrderID>UCUZ</OrderID><TransactionId>TX-7</TransactionId></VposTransactionResponse>';
+        }
+    };
 
-    // Rc başarılı + token yok + AuthCode var → status query atmaz, doğrudan Success
-    $payload = ['OrderId' => 'X', 'Rc' => '0000', 'AuthCode' => 'AUTH-1', 'Tid' => 'TX-7'];
-    $res = (new VakifbankGateway)->resolveHostedPayment(
-        new HostedPaymentCallback(order_number: 'X', payload: $payload), $auth
-    );
+    $payload = ['OrderId' => $expectedOrder, 'Rc' => '0000', 'AuthCode' => 'AUTH-1', 'Ptkn' => 'TOKEN'];
+    $res = $gateway->resolveHostedPayment(new HostedPaymentCallback(order_number: $expectedOrder, payload: $payload), $auth);
 
-    expect($res->status)->toBe(SaleResponseStatus::Success);
-    expect($res->transaction_id)->toBe('TX-7');
-});
+    expect($res->status)->toBe($status);
+})->with([
+    'kendi siparişi' => ['UCUZ', SaleResponseStatus::Success],
+    'başka siparişin token\'ı' => ['PAHALI', SaleResponseStatus::Error],
+]);
 
 it('Vakıfbank MerchantAuth.extra terminal_id\'yi destekler', function () {
     $auth = new MerchantAuth(

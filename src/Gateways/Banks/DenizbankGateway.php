@@ -18,6 +18,7 @@ use Emreyilmaz99\SanalPos\DTOs\Responses\SaleResponse;
 use Emreyilmaz99\SanalPos\Enums\ResponseStatus;
 use Emreyilmaz99\SanalPos\Enums\SaleResponseStatus;
 use Emreyilmaz99\SanalPos\Gateways\AbstractGateway;
+use Emreyilmaz99\SanalPos\Support\CallbackVerifier;
 use Emreyilmaz99\SanalPos\Support\StringHelper;
 
 class DenizbankGateway extends AbstractGateway implements SupportsHostedPayment, SupportsRefund
@@ -129,7 +130,12 @@ class DenizbankGateway extends AbstractGateway implements SupportsHostedPayment,
             $response->order_number = $request->responseArray['OrderId'];
         }
 
-        if (($request->responseArray['ProcReturnCode'] ?? '') === '00') {
+        $claimsSuccess = ($request->responseArray['ProcReturnCode'] ?? '') === '00';
+
+        if ($claimsSuccess && ! $this->isCallbackAuthentic($request->responseArray, $auth)) {
+            $response->status = SaleResponseStatus::Error;
+            $response->message = 'Banka dönüşü doğrulanamadı: imza veya sipariş numarası geçersiz';
+        } elseif ($claimsSuccess) {
             $response->status = SaleResponseStatus::Success;
             $response->message = 'İşlem başarılı';
         } elseif (! empty($request->responseArray['ErrorMessage'])) {
@@ -256,7 +262,11 @@ class DenizbankGateway extends AbstractGateway implements SupportsHostedPayment,
             private_response: $payload,
         );
 
-        if (($payload['ProcReturnCode'] ?? '') === '00') {
+        $claimsSuccess = ($payload['ProcReturnCode'] ?? '') === '00';
+
+        if ($claimsSuccess && ! ($this->isCallbackAuthentic($payload, $auth) && CallbackVerifier::orderMatches($callback, $response->order_number))) {
+            $response->message = 'Banka dönüşü doğrulanamadı: imza veya sipariş numarası geçersiz';
+        } elseif ($claimsSuccess) {
             $response->status = SaleResponseStatus::Success;
             $response->message = 'İşlem başarılı';
         } else {
@@ -270,4 +280,36 @@ class DenizbankGateway extends AbstractGateway implements SupportsHostedPayment,
 
     // sha1Base64, parseSemicolonResponse ve formRequest
     // StringHelper ve MakesHttpRequests trait'ü üzerinden sağlanır.
+
+    /**
+     * HASH = base64(SHA1(HASHPARAMS alanlarının değerleri + storekey)), liste ayracı ':'.
+     *
+     * @param  array<string, mixed>  $payload
+     */
+    private function isCallbackAuthentic(array $payload, MerchantAuth $auth): bool
+    {
+        $fields = [
+            'Version', 'PurchAmount', 'Exponent', 'Currency', 'OkUrl', 'FailUrl', 'MD',
+            'OrderId', 'ProcReturnCode', 'Response', 'mdStatus',
+        ];
+        $signed = CallbackVerifier::signedValues(
+            $payload,
+            CallbackVerifier::value($payload, 'HASHPARAMS'),
+            ':',
+            $fields,
+            $fields,
+            $auth,
+        );
+
+        // Değerler ayraçsız birleştiği için reddedilmiş bir işlemin hata kodu Response'a
+        // kaydırılıp ProcReturnCode '00' gibi gösterilebilir; hata koduna benzeyen Response kabul edilmez.
+        return $signed !== null
+            && CallbackVerifier::value($payload, 'OrderId') !== ''
+            && preg_match('/^[A-Z]?\d/i', CallbackVerifier::value($payload, 'Response')) === 0
+            && CallbackVerifier::matches(
+                StringHelper::sha1Base64($signed . $auth->merchant_storekey),
+                CallbackVerifier::value($payload, 'HASH'),
+                $auth->merchant_storekey,
+            );
+    }
 }

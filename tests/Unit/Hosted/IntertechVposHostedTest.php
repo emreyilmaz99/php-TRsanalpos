@@ -74,15 +74,24 @@ it('QNB Finansbank hosted MbrId=5 ve 3DPayHosting kullanır', function () {
     expect($res->redirect_url)->toContain('qnbfinansbank.com');
 });
 
-it('Intertech VPOS resolveHostedPayment ProcReturnCode=00 → Success', function () {
-    $payload = ['OrderId' => 'ORDER-INT-1', 'ProcReturnCode' => '00', 'TransId' => 'T-1'];
-    $callback = new HostedPaymentCallback(order_number: 'ORDER-INT-1', payload: $payload);
-
-    $r1 = (new DenizbankGateway)->resolveHostedPayment($callback, intertechAuth());
+it('Intertech VPOS resolveHostedPayment ProcReturnCode=00 + geçerli imza → Success', function () {
+    $deniz = [
+        'PurchAmount' => '50.00', 'Currency' => '949',
+        'OkUrl' => 'https://merchant.example/ok', 'FailUrl' => 'https://merchant.example/fail',
+        'OrderId' => 'ORDER-INT-1', 'ProcReturnCode' => '00', 'mdStatus' => '1', 'TransId' => 'T-1',
+        'HASHPARAMS' => 'Version:PurchAmount:Exponent:Currency:OkUrl:FailUrl:MD:OrderId:ProcReturnCode:Response:mdStatus:',
+    ];
+    $deniz['HASH'] = StringHelper::sha1Base64('50.00949https://merchant.example/okhttps://merchant.example/failORDER-INT-1001STORE');
+    $r1 = (new DenizbankGateway)->resolveHostedPayment(new HostedPaymentCallback(order_number: 'ORDER-INT-1', payload: $deniz), intertechAuth());
     expect($r1->status)->toBe(SaleResponseStatus::Success);
     expect($r1->transaction_id)->toBe('T-1');
 
-    $r2 = (new QNBFinansbankGateway)->resolveHostedPayment($callback, intertechAuth());
+    $qnb = [
+        'OrderId' => 'ORDER-INT-1', 'AuthCode' => 'S86797', 'ProcReturnCode' => '00', '3DStatus' => '1',
+        'ResponseRnd' => 'PF638028538035077529', 'TransId' => 'T-1',
+    ];
+    $qnb['ResponseHash'] = StringHelper::sha1Base64('TESTSHOPSTOREORDER-INT-1S86797001PF638028538035077529USER');
+    $r2 = (new QNBFinansbankGateway)->resolveHostedPayment(new HostedPaymentCallback(order_number: 'ORDER-INT-1', payload: $qnb), intertechAuth());
     expect($r2->status)->toBe(SaleResponseStatus::Success);
     expect($r2->transaction_id)->toBe('T-1');
 });

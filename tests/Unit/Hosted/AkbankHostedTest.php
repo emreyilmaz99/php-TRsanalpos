@@ -87,9 +87,13 @@ it('Akbank hosted resolveHostedPayment VPS-0000 + mdStatus=1 → Success', funct
     $payload = [
         'orderId' => 'ORDER-AKBANK-1',
         'responseCode' => 'VPS-0000',
+        'merchantSafeId' => 'AKBANKMRCH',
+        'terminalSafeId' => 'AKBANKTERM',
         'mdStatus' => '1',
         'authCode' => 'AUTH123',
+        'hashParams' => 'responseCode+merchantSafeId+terminalSafeId+orderId+authCode',
     ];
+    $payload['hash'] = base64_encode(hash_hmac('sha512', 'VPS-0000AKBANKMRCHAKBANKTERMORDER-AKBANK-1AUTH123', 'TESTSTOREKEY', true));
     $res = $gw->resolveHostedPayment(new HostedPaymentCallback(order_number: 'ORDER-AKBANK-1', payload: $payload), akbankHostedAuth());
 
     expect($res->status)->toBe(SaleResponseStatus::Success);

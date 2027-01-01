@@ -28,6 +28,7 @@ use Emreyilmaz99\SanalPos\Enums\Currency;
 use Emreyilmaz99\SanalPos\Enums\ResponseStatus;
 use Emreyilmaz99\SanalPos\Enums\SaleQueryResponseStatus;
 use Emreyilmaz99\SanalPos\Enums\SaleResponseStatus;
+use Emreyilmaz99\SanalPos\Support\CallbackVerifier;
 use Emreyilmaz99\SanalPos\Support\MakesHttpRequests;
 use Emreyilmaz99\SanalPos\Support\StringHelper;
 use Emreyilmaz99\SanalPos\Support\TokenizationStubs;
@@ -165,8 +166,16 @@ abstract class AbstractPaytenGateway implements SupportsHostedPayment, SupportsR
         $response->transaction_id = (string) ($request->responseArray['pgTranId'] ?? '');
 
         if ($responseCode === '00') {
-            $response->status = SaleResponseStatus::Success;
-            $response->message = 'İşlem başarılı';
+            // Dönüş tarayıcıdan gelir; ödeme API kimlik bilgileriyle sağlayıcıdan doğrulanır.
+            $sale = $this->findApprovedSale($response->order_number, $auth);
+            if ($sale === null) {
+                $response->status = SaleResponseStatus::Error;
+                $response->message = 'Ödeme ' . $this->getBrandName() . ' tarafından doğrulanamadı';
+            } else {
+                $response->status = SaleResponseStatus::Success;
+                $response->message = 'İşlem başarılı';
+                $response->transaction_id = (string) ($sale['pgTranId'] ?? '');
+            }
         } else {
             $response->status = SaleResponseStatus::Error;
             $errorCode = (string) ($request->responseArray['errorCode'] ?? '');
@@ -364,8 +373,18 @@ abstract class AbstractPaytenGateway implements SupportsHostedPayment, SupportsR
 
         $responseCode = (string) ($payload['responseCode'] ?? '');
         if ($responseCode === '00') {
-            $response->status = SaleResponseStatus::Success;
-            $response->message = 'İşlem başarılı';
+            // Dönüş tarayıcıdan gelir; ödeme API kimlik bilgileriyle sağlayıcıdan doğrulanır.
+            $sale = CallbackVerifier::orderMatches($callback, $response->order_number)
+                ? $this->findApprovedSale($response->order_number, $auth)
+                : null;
+            if ($sale === null) {
+                $response->status = SaleResponseStatus::Error;
+                $response->message = 'Ödeme ' . $this->getBrandName() . ' tarafından doğrulanamadı';
+            } else {
+                $response->status = SaleResponseStatus::Success;
+                $response->message = 'İşlem başarılı';
+                $response->transaction_id = (string) ($sale['pgTranId'] ?? '');
+            }
         } else {
             $errorCode = (string) ($payload['errorCode'] ?? '');
             $errorMsg = $payload['pgTranErrorText'] ?? ($payload['errorMsg'] ?? '');
@@ -376,6 +395,41 @@ abstract class AbstractPaytenGateway implements SupportsHostedPayment, SupportsR
     }
 
     // --- Protected/Private helpers ---
+
+    /**
+     * Siparişin onaylı satış kaydını sorgular (QUERYTRANSACTION).
+     *
+     * @return array<string, mixed>|null
+     */
+    protected function findApprovedSale(string $orderNumber, MerchantAuth $auth): ?array
+    {
+        if ($orderNumber === '') {
+            return null;
+        }
+
+        $resp = $this->formRequest([
+            'ACTION' => 'QUERYTRANSACTION',
+            'MERCHANT' => $auth->merchant_id,
+            'MERCHANTUSER' => $auth->merchant_user,
+            'MERCHANTPASSWORD' => $auth->merchant_password,
+            'MERCHANTPAYMENTID' => $orderNumber,
+        ], $auth->test_platform ? $this->getApiTestUrl() : $this->getApiLiveUrl());
+        $dic = json_decode($resp, true);
+
+        if (! is_array($dic) || ($dic['responseCode'] ?? '') !== '00' || ! is_array($dic['transactionList'] ?? null)) {
+            return null;
+        }
+
+        foreach ($dic['transactionList'] as $transaction) {
+            if (is_array($transaction)
+                && strtoupper((string) ($transaction['transactionType'] ?? '')) === 'SALE'
+                && strtoupper((string) ($transaction['transactionStatus'] ?? '')) === 'AP') {
+                return $transaction;
+            }
+        }
+
+        return null;
+    }
 
     protected function getSessionToken(SaleRequest $request, MerchantAuth $auth, string $apiUrl): string
     {
