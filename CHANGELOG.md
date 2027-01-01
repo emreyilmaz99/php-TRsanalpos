@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.2.2](https://github.com/emreyilmaz99/php-TRsanalpos/compare/v0.2.1...v0.2.2) (2027-01-01)
+
+### 🐛 Hata Düzeltmeleri
+
+* Alternatif Bank sanal pos adresi güncellendi ([508390f](https://github.com/emreyilmaz99/php-TRsanalpos/commit/508390ff293b6b69e0c0192ece27ba0fb1d4a198))
+* Iyzico ve Moka dönüşlerinde ödeme sipariş numarasıyla eşleştiriliyor, Moka 3D sorgusu düzeltildi ([567f8a0](https://github.com/emreyilmaz99/php-TRsanalpos/commit/567f8a0e271cea5814c3185039f16c5262a71ff4))
+* loglarda CVV ve API şifreleri tüm gateway'lerde maskeleniyor ([73f43af](https://github.com/emreyilmaz99/php-TRsanalpos/commit/73f43af57276b9a8489f2e1a024a786b850377b8))
+
+### 📝 Dokümantasyon
+
+* 3D dönüşünde sipariş numarası karşılaştırma uyarısı eklendi ([e65e16a](https://github.com/emreyilmaz99/php-TRsanalpos/commit/e65e16af7c12c0b656aeee73fd0feebcda4c5e5e))
+
 ## [0.2.1](https://github.com/emreyilmaz99/php-TRsanalpos/compare/v0.2.0...v0.2.1) (2027-01-01)
 
 ### 🐛 Hata Düzeltmeleri
